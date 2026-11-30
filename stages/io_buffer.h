@@ -53,12 +53,12 @@ class IOBuffer {
     uint16_t output[kNumChannels][kBlockSize];
 
     inline float cv_slider_alt(size_t i, float slider_min, float slider_range, float cv_min, float cv_range) const {
-      return cv_slider_alt(i, i, slider_min, slider_range, cv_min, cv_range);
+      return cv_slider_alt(i, cv[i], slider_min, slider_range, cv_min, cv_range);
     }
 
-    // Combines the slider of channel i with the CV of channel cv_i.
-    inline float cv_slider_alt(size_t i, size_t cv_i, float slider_min, float slider_range, float cv_min, float cv_range) const {
-      float combined_value = (cv_range * cv[cv_i] + cv_min)
+    // Combines the slider of channel i with the given CV value.
+    inline float cv_slider_alt(size_t i, float cv_value, float slider_min, float slider_range, float cv_min, float cv_range) const {
+      float combined_value = (cv_range * cv_value + cv_min)
         + (slider_range * slider[i] + slider_min);
       CONSTRAIN(combined_value, -1.0f, 1.999995f);
       return combined_value;

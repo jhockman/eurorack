@@ -42,6 +42,10 @@ const size_t kMaxChainSize = 6;
 const size_t kMaxNumChannels = kMaxChainSize * kNumChannels;
 const size_t kPacketSize = 24;
 
+// Inherit CV: source is on a module to the left / no source to carry right.
+const size_t kCvFromLeft = 0xff;
+const int16_t kNoCarriedCv = -32768;
+
 const uint32_t kReinitKey = 0xffffffff;
 const uint32_t kReinitCount = 0xff;
 
@@ -196,26 +200,65 @@ class ChainState {
         && (seg_config & kInheritCvBit);
   }
 
-  // Nearest earlier unflagged step segment in the group of local channel i,
-  // or i itself if there is none. Groups are only followed on this module.
+  static inline bool is_cv_source(uint16_t seg_config) {
+    return (seg_config & 0x03) == segment::TYPE_STEP
+        && !(seg_config & kInheritCvBit);
+  }
+
+  // True if the first local channels continue a group started on a module to
+  // the left (rather than being free-running).
+  inline bool continues_left_group() const {
+    return local_channel_index(0) > rx_last_patched_channel_;
+  }
+
+  // Nearest earlier unflagged step segment in the group of local channel i.
+  // kCvFromLeft if it is on a module to the left, i itself if there is none.
   size_t InheritedCvSource(const uint16_t* configs, size_t i) {
     if (local_channel(i)->input_patched()) {
       return i;  // Group leader.
     }
-    size_t source = i;
     for (size_t j = i; j-- > 0; ) {
-      if (source == i
-          && (configs[j] & 0x03) == segment::TYPE_STEP
-          && !(configs[j] & kInheritCvBit)) {
-        source = j;
+      if (is_cv_source(configs[j])) {
+        return j;
       }
       if (local_channel(j)->input_patched()) {
-        return source;
+        return i;
       }
     }
-    // No leader on this module: either free-running, or continuing a group
-    // started on a module to the left.
-    return local_channel_index(i) > rx_last_patched_channel_ ? source : i;
+    return continues_left_group() ? kCvFromLeft : i;
+  }
+
+  // CV inherited by a module to the right, if its first channels continue
+  // the group of our last channel.
+  int16_t CarriedCv(const IOBuffer::Block& block, const uint16_t* configs) {
+    bool has_leader = false;
+    for (size_t i = 0; i < kNumChannels; ++i) {
+      has_leader = has_leader || local_channel(i)->input_patched();
+    }
+    if (!has_leader && !continues_left_group()) {
+      return kNoCarriedCv;  // Free-running channels only.
+    }
+    for (size_t j = kNumChannels; j-- > 0; ) {
+      if (is_cv_source(configs[j])) {
+        float cv = block.cv[j] * 8192.0f;
+        CONSTRAIN(cv, -32767.0f, 32767.0f);
+        return static_cast<int16_t>(cv);
+      }
+      if (local_channel(j)->input_patched()) {
+        return kNoCarriedCv;
+      }
+    }
+    return rx_carried_cv_;
+  }
+
+  inline float source_cv(const IOBuffer::Block& block, size_t i) const {
+    size_t source = cv_source_[i];
+    if (source != kCvFromLeft) {
+      return block.cv[source];
+    }
+    return rx_carried_cv_ == kNoCarriedCv
+        ? block.cv[i]
+        : static_cast<float>(rx_carried_cv_) / 8192.0f;
   }
 
   float cv_slider(const IOBuffer::Block &block, size_t i, uint16_t seg_config) {
@@ -258,7 +301,7 @@ class ChainState {
           const float pot = block.pot[i];
           const float raw_cv = block.cv_slider_alt(
               i,
-              cv_source_[i],
+              source_cv(block, i),
               (bipolar ? -1.0f : 0.0f) * (quantize ? 0.25f : 1.0f),
               (bipolar ?  2.0f : 1.0f) * (quantize ? 0.25f : 1.0f),
               0.0f,
@@ -279,6 +322,7 @@ class ChainState {
     Loop last_loop;
     ChannelBitmask switch_pressed[kMaxChainSize];
     ChannelBitmask input_patched[kMaxChainSize];
+    int16_t carried_cv;
   };
 
   struct RightToLeftPacket {
@@ -367,6 +411,8 @@ class ChainState {
   LoopStatus loop_status_[kNumChannels];
   // Local channel whose CV is added to each channel's slider.
   uint8_t cv_source_[kNumChannels];
+  int16_t rx_carried_cv_;
+  int16_t tx_carried_cv_;
   ChannelBitmask attenuate_;
   ChannelBitmask process_cv_;
 

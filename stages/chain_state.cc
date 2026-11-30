@@ -48,9 +48,10 @@ const uint32_t kAdvancedRightKey = stmlib::FourCC<'s', 'g', 'a', 'r'>::value;
 // How long before unpatching an input actually breaks the chain.
 const uint32_t kUnpatchedInputDelay = 2000;
 const int32_t kLongPressDuration = 500;
-// Switches are polled every 4 blocks (1.024 ms). Releasing a step segment's
-// button in this window toggles inherit CV instead of the loop. Kept just
-// inside the UI cues at kInheritCvPressDuration and kInheritCvPressDurationMax.
+// Switches are polled every 4 blocks (1.024 ms). Releasing a button in this
+// window toggles inherit CV (step segments only) instead of the loop. Kept
+// just inside the UI cues at kInheritCvPressDuration and
+// kInheritCvPressDurationMax.
 const int32_t kInheritCvPressMin = 1930;
 const int32_t kInheritCvPressMax = 3900;
 
@@ -96,6 +97,7 @@ void ChainState::Reinit(const Settings& settings) {
   for (size_t i = 0; i < kNumChannels; ++i) {
     cv_source_[i] = i;
   }
+  rx_carried_cv_ = tx_carried_cv_ = kNoCarriedCv;
   fill(&switch_pressed_[0], &switch_pressed_[kMaxChainSize], 0);
   fill(&switch_press_time_[0], &switch_press_time_[kMaxNumChannels], 0);
 
@@ -185,6 +187,7 @@ void ChainState::TransmitRight() {
   p->segment = tx_last_sample_.segment;
   p->last_patched_channel = tx_last_patched_channel_;
   p->last_loop = tx_last_loop_;
+  p->carried_cv = tx_carried_cv_;
 
   copy(&input_patched_[0], &input_patched_[index_ + 1], &p->input_patched[0]);
   copy(&switch_pressed_[0], &switch_pressed_[index_ + 1],
@@ -277,6 +280,7 @@ void ChainState::ReceiveLeft() {
     rx_last_patched_channel_ = size_ * kNumChannels;
     rx_last_loop_.start = -1;
     rx_last_loop_.end = -1;
+    rx_carried_cv_ = kNoCarriedCv;
     return;
   }
 
@@ -285,6 +289,7 @@ void ChainState::ReceiveLeft() {
     rx_last_loop_ = p->last_loop;
     rx_last_sample_.phase = p->phase;
     rx_last_sample_.segment = p->segment;
+    rx_carried_cv_ = p->carried_cv;
     copy(&p->switch_pressed[0], &p->switch_pressed[index_],
          &switch_pressed_[0]);
     copy(&p->input_patched[0], &p->input_patched[index_], &input_patched_[0]);
@@ -590,10 +595,10 @@ void ChainState::PollSwitches() {
               }
             }
           } else {
+            // Segment types of other modules aren't known here, so the
+            // module owning the segment checks it is a step.
             int16_t press_time = switch_press_time_[switch_index];
-            bool step = (channel_state_[switch_index].flags & 0x03)
-                == segment::TYPE_STEP;
-            if (step && press_time >= kInheritCvPressMin) {
+            if (press_time >= kInheritCvPressMin) {
               if (press_time < kInheritCvPressMax) {
                 request_.request = REQUEST_TOGGLE_INHERIT_CV;
                 request_.argument[0] = switch_index;
@@ -656,16 +661,6 @@ void ChainState::HandleRequest(Settings* settings) {
     } else if (request_.request == REQUEST_TOGGLE_INHERIT_CV) {
       if (channel == request_.argument[0] && type_bits == segment::TYPE_STEP) {
         config ^= kInheritCvBit;
-        if (config & kInheritCvBit) {
-          // Start from the source's polarity and scale; both can then be
-          // changed as usual.
-          size_t source = InheritedCvSource(s->segment_configuration, i);
-          if (source != i) {
-            const uint16_t mask = 0x3000 | 0x0008;
-            config = (config & ~mask)
-                | (s->segment_configuration[source] & mask);
-          }
-        }
       }
     } else if (request_.request == REQUEST_SET_LOOP) {
       uint8_t new_loop_bit = loop_bit;
@@ -720,6 +715,8 @@ void ChainState::Update(
     case 0:
       PollSwitches();
       UpdateLocalState(block, *settings, out[kBlockSize - 1]);
+      tx_carried_cv_ = CarriedCv(
+          block, settings->state().segment_configuration);
       TransmitRight();
       break;
     case 1:
