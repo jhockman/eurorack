@@ -433,6 +433,26 @@ void Ui::UpdateLEDs() {
               color = LED_COLOR_RED;
             }
           }
+
+          if (type == 1) {
+            int32_t held = press_time_multimode_toggle_[i];
+            if (held >= kInheritCvPressDurationMax) {
+              // Too late to toggle inherit CV; releasing now does nothing.
+              color = LED_COLOR_OFF;
+            } else if (held >= kInheritCvPressDuration) {
+              // Blink once: releasing now toggles inherit CV.
+              if (held < kInheritCvPressDuration + kInheritCvCueDur) {
+                color = LED_COLOR_OFF;
+              }
+            } else if ((configuration & kInheritCvBit)
+                && !(changing_slider_prop_ & (1 << i))
+                && (ms & 0x3ff) >= 0x200
+                && (ms & 0x3ff) < 0x200 + kInheritCvCueDur) {
+              // Inheriting CV: short gap once a second, clear of the bipolar
+              // blink.
+              color = LED_COLOR_OFF;
+            }
+          }
         }
         if (settings_->state().color_blind == 1) {
           if (type == 0) {

@@ -70,9 +70,14 @@ struct PersistentData {
 //  - b00000011 (0x0300) (8)  ->  stages range
 //  - b00001100 (0x0600) (10) ->  ouroboros range
 //  - b00110000 (0x0c00) (12) ->  quantization scale
+//  - b01000000 (0x4000) (14) ->  inherit CV (step segments only)
 //
 
 #define is_bipolar(seg_config) seg_config & 0x08
+
+// A step segment with this bit set takes its CV from the nearest earlier
+// unflagged step segment of its group, rather than from its own jack.
+const uint16_t kInheritCvBit = 0x4000;
 
 struct State {
   uint16_t segment_configuration[kNumChannels];

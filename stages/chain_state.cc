@@ -48,6 +48,11 @@ const uint32_t kAdvancedRightKey = stmlib::FourCC<'s', 'g', 'a', 'r'>::value;
 // How long before unpatching an input actually breaks the chain.
 const uint32_t kUnpatchedInputDelay = 2000;
 const int32_t kLongPressDuration = 500;
+// Switches are polled every 4 blocks (1.024 ms). Releasing a step segment's
+// button in this window toggles inherit CV instead of the loop. Kept just
+// inside the UI cues at kInheritCvPressDuration and kInheritCvPressDurationMax.
+const int32_t kInheritCvPressMin = 1930;
+const int32_t kInheritCvPressMax = 3900;
 
 void ChainState::Init(SerialLink* left, SerialLink* right, const Settings& settings) {
 
@@ -88,6 +93,9 @@ void ChainState::Reinit(const Settings& settings) {
   fill(&last_local_config_[0], &last_local_config_[kNumChannels], 0);
   fill(&unpatch_counter_[0], &unpatch_counter_[kNumChannels], 0);
   fill(&loop_status_[0], &loop_status_[kNumChannels], LOOP_STATUS_NONE);
+  for (size_t i = 0; i < kNumChannels; ++i) {
+    cv_source_[i] = i;
+  }
   fill(&switch_pressed_[0], &switch_pressed_[kMaxChainSize], 0);
   fill(&switch_press_time_[0], &switch_press_time_[kMaxNumChannels], 0);
 
@@ -369,6 +377,9 @@ void ChainState::Configure(
     }
     attenuate_ |= segment_generator[i].needs_attenuation() << i;
     process_cv_ |= segment_generator[i].needs_cv_preprocessing() << i;
+    cv_source_[i] = inherits_cv(local_configs[i])
+        ? InheritedCvSource(local_configs, i)
+        : i;
   }
   tx_last_loop_ = last_loop;
   tx_last_patched_channel_ = last_patched_channel;
@@ -579,8 +590,18 @@ void ChainState::PollSwitches() {
               }
             }
           } else {
-            if (switch_press_time_[switch_index] > kLongPressDuration) { // Long-press
-              if (switch_press_time_[switch_index] < kLongPressDurationForMultiModeToggle) { // But not long enough for multi-mode toggle
+            int16_t press_time = switch_press_time_[switch_index];
+            bool step = (channel_state_[switch_index].flags & 0x03)
+                == segment::TYPE_STEP;
+            if (step && press_time >= kInheritCvPressMin) {
+              if (press_time < kInheritCvPressMax) {
+                request_.request = REQUEST_TOGGLE_INHERIT_CV;
+                request_.argument[0] = switch_index;
+              }
+              // Between the inherit window and the multi-mode toggle, do
+              // nothing.
+            } else if (press_time > kLongPressDuration) { // Long-press
+              if (press_time < kLongPressDurationForMultiModeToggle) { // But not long enough for multi-mode toggle
                 request_ = MakeLoopChangeRequest(switch_index, switch_index);
                 switch_press_time_[switch_index] = -1;
               }
@@ -627,10 +648,24 @@ void ChainState::HandleRequest(Settings* settings) {
 
     if (request_.request == REQUEST_SET_SEGMENT_TYPE) {
       if (channel == request_.argument[0]) {
-        config &= ~0xff00; // Reset LFO range
+        config &= ~(0xff00 & ~kInheritCvBit); // Reset LFO range, keep inherit
         config &= ~0b10001011; // Reset type, bipolar, and input patched behavior bits
         config |= ((type_bits + 1) % num_types); // Cycle through segment types
         dirty |= true;
+      }
+    } else if (request_.request == REQUEST_TOGGLE_INHERIT_CV) {
+      if (channel == request_.argument[0] && type_bits == segment::TYPE_STEP) {
+        config ^= kInheritCvBit;
+        if (config & kInheritCvBit) {
+          // Start from the source's polarity and scale; both can then be
+          // changed as usual.
+          size_t source = InheritedCvSource(s->segment_configuration, i);
+          if (source != i) {
+            const uint16_t mask = 0x3000 | 0x0008;
+            config = (config & ~mask)
+                | (s->segment_configuration[source] & mask);
+          }
+        }
       }
     } else if (request_.request == REQUEST_SET_LOOP) {
       uint8_t new_loop_bit = loop_bit;

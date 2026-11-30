@@ -191,6 +191,33 @@ class ChainState {
     return &channel_state_[local_channel_index(i)];
   }
 
+  static inline bool inherits_cv(uint16_t seg_config) {
+    return (seg_config & 0x03) == segment::TYPE_STEP
+        && (seg_config & kInheritCvBit);
+  }
+
+  // Nearest earlier unflagged step segment in the group of local channel i,
+  // or i itself if there is none. Groups are only followed on this module.
+  size_t InheritedCvSource(const uint16_t* configs, size_t i) {
+    if (local_channel(i)->input_patched()) {
+      return i;  // Group leader.
+    }
+    size_t source = i;
+    for (size_t j = i; j-- > 0; ) {
+      if (source == i
+          && (configs[j] & 0x03) == segment::TYPE_STEP
+          && !(configs[j] & kInheritCvBit)) {
+        source = j;
+      }
+      if (local_channel(j)->input_patched()) {
+        return source;
+      }
+    }
+    // No leader on this module: either free-running, or continuing a group
+    // started on a module to the left.
+    return local_channel_index(i) > rx_last_patched_channel_ ? source : i;
+  }
+
   float cv_slider(const IOBuffer::Block &block, size_t i, uint16_t seg_config) {
     // This was empirically found to have better performance than both an `if`
     // and a `switch` with flipped cases.
@@ -231,6 +258,7 @@ class ChainState {
           const float pot = block.pot[i];
           const float raw_cv = block.cv_slider_alt(
               i,
+              cv_source_[i],
               (bipolar ? -1.0f : 0.0f) * (quantize ? 0.25f : 1.0f),
               (bipolar ?  2.0f : 1.0f) * (quantize ? 0.25f : 1.0f),
               0.0f,
@@ -259,6 +287,7 @@ class ChainState {
 
   enum Request {
     REQUEST_NONE,
+    REQUEST_TOGGLE_INHERIT_CV = 0xfd,
     REQUEST_SET_SEGMENT_TYPE = 0xfe,
     REQUEST_SET_LOOP = 0xff
   };
@@ -336,6 +365,8 @@ class ChainState {
   int16_t switch_press_time_[kMaxNumChannels];
   uint16_t unpatch_counter_[kNumChannels];
   LoopStatus loop_status_[kNumChannels];
+  // Local channel whose CV is added to each channel's slider.
+  uint8_t cv_source_[kNumChannels];
   ChannelBitmask attenuate_;
   ChannelBitmask process_cv_;
 

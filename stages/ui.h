@@ -40,6 +40,10 @@
 #include "stages/settings.h"
 
 const int32_t kLongPressDurationForMultiModeToggle = 5000;
+// Window for toggling inherit CV on a step segment, cued on its LED.
+const int32_t kInheritCvPressDuration = 2000;
+const int32_t kInheritCvPressDurationMax = 4000;
+const int32_t kInheritCvCueDur = 120;
 const int32_t kDiscreteStateBrightDur = 4000;
 const int32_t kDiscreteStateBlinkDur = 120;
 const uint32_t kDiscreteStatePreBlinkDur = 30;
